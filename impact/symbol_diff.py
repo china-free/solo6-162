@@ -1,19 +1,14 @@
-"""
-符号差异对比模块
-对比新旧版本文件中的符号，检测已删除和已重命名的符号
-"""
 import os
 from dataclasses import dataclass, field
 from typing import List, Dict, Optional, Set, Tuple
 from difflib import SequenceMatcher
 
-from .code_analyzer import CodeAnalyzer, CodeSymbol, FileAnalysisResult
-from .git_diff import ChangedFile, GitDiffExtractor
+from .symbol_parser import SymbolParser, CodeSymbol, FileAnalysisResult
+from .git_adapter import ChangedFile, GitAdapter
 
 
 @dataclass
 class DeletedSymbol:
-    """被删除的符号"""
     symbol: CodeSymbol
     file_path: str
     reason: str = 'deleted'
@@ -21,7 +16,6 @@ class DeletedSymbol:
 
 @dataclass
 class RenamedSymbol:
-    """被重命名的符号"""
     old_symbol: CodeSymbol
     new_symbol: CodeSymbol
     file_path: str
@@ -31,7 +25,6 @@ class RenamedSymbol:
 
 @dataclass
 class SymbolDiffResult:
-    """符号差异对比结果"""
     deleted_symbols: List[DeletedSymbol] = field(default_factory=list)
     renamed_symbols: List[RenamedSymbol] = field(default_factory=list)
     modified_symbols: List[CodeSymbol] = field(default_factory=list)
@@ -54,13 +47,12 @@ class SymbolDiffResult:
 
 
 class SymbolDiffer:
-    """符号差异对比器"""
 
     RENAME_SIMILARITY_THRESHOLD = 0.5
 
-    def __init__(self, analyzer: CodeAnalyzer, extractor: GitDiffExtractor):
-        self.analyzer = analyzer
-        self.extractor = extractor
+    def __init__(self, parser: SymbolParser, git_adapter: GitAdapter):
+        self.parser = parser
+        self.git_adapter = git_adapter
 
     def diff_changed_file(
         self,
@@ -68,9 +60,6 @@ class SymbolDiffer:
         base_branch: str,
         head_branch: str,
     ) -> SymbolDiffResult:
-        """
-        对单个变更文件进行新旧版本符号差异对比
-        """
         result = SymbolDiffResult()
 
         old_analysis = self._get_old_analysis(changed_file, base_branch)
@@ -147,12 +136,11 @@ class SymbolDiffer:
         changed_file: ChangedFile,
         base_branch: str,
     ) -> Optional[FileAnalysisResult]:
-        """获取旧版本的文件分析结果"""
         old_git_path = changed_file.old_path or changed_file.file_path
-        old_content = self.extractor.get_file_content_at(base_branch, old_git_path)
+        old_content = self.git_adapter.get_file_content_at(base_branch, old_git_path)
 
         if old_content is None:
-            old_content = self.extractor.get_file_content_at(base_branch, changed_file.file_path)
+            old_content = self.git_adapter.get_file_content_at(base_branch, changed_file.file_path)
 
         if old_content is None:
             abs_path = changed_file.abs_path or os.path.abspath(changed_file.file_path)
@@ -165,19 +153,17 @@ class SymbolDiffer:
             else:
                 return None
 
-        return self.analyzer.analyze_source(old_content, changed_file.abs_path or changed_file.file_path)
+        return self.parser.parse_source(old_content, changed_file.abs_path or changed_file.file_path)
 
     def _get_new_analysis(self, changed_file: ChangedFile) -> Optional[FileAnalysisResult]:
-        """获取新版本的文件分析结果"""
         abs_path = changed_file.abs_path or os.path.abspath(changed_file.file_path)
 
         if os.path.exists(abs_path):
-            return self.analyzer.analyze_file(abs_path)
+            return self.parser.parse_file(abs_path)
 
         return None
 
     def _is_symbol_body_changed(self, old_sym: CodeSymbol, new_sym: CodeSymbol) -> bool:
-        """判断同名符号是否有内容变更"""
         if old_sym.start_line != new_sym.start_line:
             return True
         if old_sym.end_line != new_sym.end_line:
@@ -191,10 +177,6 @@ class SymbolDiffer:
         deleted: Dict[str, CodeSymbol],
         added: Dict[str, CodeSymbol],
     ) -> List[Tuple[str, str, float]]:
-        """
-        在已删除和已新增的符号之间检测重命名关系
-        返回 [(old_name, new_name, confidence), ...]
-        """
         pairs: List[Tuple[str, str, float]] = []
 
         deleted_by_kind: Dict[str, List[CodeSymbol]] = {}
@@ -229,10 +211,6 @@ class SymbolDiffer:
         return sorted(pairs, key=lambda p: -p[2])
 
     def _compute_rename_similarity(self, old_sym: CodeSymbol, new_sym: CodeSymbol) -> float:
-        """
-        计算两个符号可能是重命名关系的置信度
-        基于：名称相似度 + 类型匹配 + 装饰器重叠 + 行数相似度
-        """
         name_sim = SequenceMatcher(None, old_sym.name, new_sym.name).ratio()
 
         if old_sym.kind != new_sym.kind:

@@ -1,15 +1,11 @@
-"""
-CLI 入口模块
-整合所有分析模块，提供命令行接口
-"""
 import argparse
 import os
 import sys
 from typing import List, Optional
 
-from .git_diff import GitDiffExtractor, ChangedFile
-from .code_analyzer import CodeAnalyzer, CodeSymbol
-from .dependency_graph import DependencyGraph, ImpactResult
+from .git_adapter import GitAdapter, ChangedFile
+from .symbol_parser import SymbolParser, CodeSymbol
+from .dependency_graph import DependencyGraph, ImpactResult, find_symbols_in_regions
 from .test_scanner import TestScanner, TestScanResult
 from .symbol_diff import SymbolDiffer, SymbolDiffResult, DeletedSymbol, RenamedSymbol
 from .report import ReportGenerator
@@ -127,14 +123,14 @@ def run_analysis(args) -> int:
         print(f"[DEBUG] 仓库路径: {repo_path}")
         print(f"[DEBUG] 分支规范: {args.branch_spec}")
 
-    extractor = GitDiffExtractor(repo_path)
-    base_branch, head_branch = extractor.parse_branch_spec(args.branch_spec)
+    git_adapter = GitAdapter(repo_path)
+    base_branch, head_branch = git_adapter.parse_branch_spec(args.branch_spec)
 
     if args.verbose:
         print(f"[DEBUG] 解析分支: base={base_branch}, head={head_branch}")
 
     try:
-        changed_files = extractor.get_changed_files(base_branch, head_branch)
+        changed_files = git_adapter.get_changed_files(base_branch, head_branch)
     except Exception as e:
         print(f"Git 操作失败: {e}")
         print("尝试分析当前工作区变更...")
@@ -143,9 +139,9 @@ def run_analysis(args) -> int:
     if args.verbose:
         print(f"[DEBUG] 检测到 {len(changed_files)} 个变更文件")
 
-    analyzer = CodeAnalyzer(repo_path)
+    parser = SymbolParser(repo_path)
 
-    symbol_differ = SymbolDiffer(analyzer, extractor)
+    symbol_differ = SymbolDiffer(parser, git_adapter)
 
     changed_symbols: List[CodeSymbol] = []
     deleted_symbols: List[DeletedSymbol] = []
@@ -187,9 +183,9 @@ def run_analysis(args) -> int:
         abs_path = os.path.abspath(abs_path)
 
         if os.path.exists(abs_path):
-            analysis = analyzer.analyze_file(abs_path)
+            analysis = parser.parse_file(abs_path)
             if analysis:
-                changed_symbols.extend(analysis.get_changed_symbols(cf))
+                changed_symbols.extend(find_symbols_in_regions(analysis, cf.regions))
 
         diff_result = symbol_differ.diff_changed_file(cf, base_branch, head_branch)
         all_symbol_diffs.append(diff_result)
@@ -202,7 +198,7 @@ def run_analysis(args) -> int:
         print(f"[DEBUG] 检测到 {len(deleted_symbols)} 个已删除符号")
         print(f"[DEBUG] 检测到 {len(renamed_symbols)} 个已重命名符号")
 
-    dep_graph = DependencyGraph(repo_path, analyzer)
+    dep_graph = DependencyGraph(repo_path, parser)
 
     scan_dirs = args.source_dirs or [repo_path]
     dep_graph.build([os.path.abspath(d) for d in scan_dirs])
@@ -216,7 +212,7 @@ def run_analysis(args) -> int:
     if args.verbose:
         print(f"[DEBUG] 影响 {len(impact_result.impacted_files)} 个文件")
 
-    scanner = TestScanner(repo_path, analyzer, dep_graph)
+    scanner = TestScanner(repo_path, parser, dep_graph)
 
     test_dirs_abs = None
     if args.test_dirs:

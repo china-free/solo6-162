@@ -39,8 +39,8 @@ except ImportError:
         return '\n'.join(result)
 
 
-from .git_diff import ChangedFile
-from .code_analyzer import CodeSymbol
+from .git_adapter import ChangedFile
+from .symbol_parser import CodeSymbol
 from .dependency_graph import ImpactResult
 from .test_scanner import TestScanResult, TestRecommendation, TestCase
 from .symbol_diff import DeletedSymbol, RenamedSymbol

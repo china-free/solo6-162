@@ -1,7 +1,3 @@
-"""
-Git 分支差异提取模块
-负责解析分支对比、提取变更文件和变更范围
-"""
 import os
 import subprocess
 from dataclasses import dataclass, field
@@ -10,17 +6,15 @@ from typing import List, Dict, Optional, Tuple
 
 @dataclass
 class ChangedRegion:
-    """变更区域，表示一个文件中的一段变更"""
     start_line: int
     end_line: int
-    change_type: str  # 'added', 'deleted', 'modified'
+    change_type: str
 
 
 @dataclass
 class ChangedFile:
-    """变更文件"""
     file_path: str
-    change_type: str  # 'added', 'deleted', 'modified', 'renamed'
+    change_type: str
     abs_path: str = ''
     old_path: Optional[str] = None
     regions: List[ChangedRegion] = field(default_factory=list)
@@ -40,14 +34,12 @@ class ChangedFile:
         return ('test' in name or 'spec' in name) and self.is_source_file
 
 
-class GitDiffExtractor:
-    """Git 分支差异提取器"""
+class GitAdapter:
 
     def __init__(self, repo_path: str = '.'):
         self.repo_path = os.path.abspath(repo_path)
 
     def _run_git(self, *args: str) -> str:
-        """运行 git 命令并返回输出"""
         cmd = ['git', '-C', self.repo_path] + list(args)
         try:
             result = subprocess.run(
@@ -63,11 +55,6 @@ class GitDiffExtractor:
             return ''
 
     def parse_branch_spec(self, branch_spec: str) -> Tuple[str, str]:
-        """
-        解析分支对比规范
-        支持格式: 'A..B', 'A...B', 'A B'
-        返回: (base_branch, head_branch)
-        """
         if '..' in branch_spec:
             parts = branch_spec.replace('...', '..').split('..')
             base, head = parts[0], parts[-1]
@@ -76,13 +63,9 @@ class GitDiffExtractor:
         else:
             base = branch_spec.strip()
             head = 'HEAD'
-
         return base.strip(), head.strip()
 
     def get_changed_files(self, base_branch: str, head_branch: str = 'HEAD') -> List[ChangedFile]:
-        """
-        获取两个分支之间的所有变更文件
-        """
         changed_files: Dict[str, ChangedFile] = {}
 
         name_status = self._run_git('diff', '--name-status', f'{base_branch}..{head_branch}')
@@ -124,7 +107,6 @@ class GitDiffExtractor:
         return list(changed_files.values())
 
     def get_file_content_at(self, ref: str, file_path: str) -> Optional[str]:
-        """获取指定 commit/ref 时某个文件的内容"""
         git_path = file_path.replace(os.sep, '/')
         output = self._run_git('show', f'{ref}:{git_path}')
         if not output or output.startswith('fatal:'):
@@ -132,7 +114,6 @@ class GitDiffExtractor:
         return output
 
     def _parse_name_status(self, output: str) -> Dict[str, Tuple[str, Optional[str]]]:
-        """解析 git diff --name-status 输出，返回 {新路径: (状态, 旧路径)}"""
         result: Dict[str, Tuple[str, Optional[str]]] = {}
         for line in output.strip().split('\n'):
             if not line.strip():
@@ -148,7 +129,6 @@ class GitDiffExtractor:
         return result
 
     def _parse_unified_diff(self, diff_text: str) -> Dict[str, List[ChangedRegion]]:
-        """解析 unified diff，提取每个文件的变更区域"""
         result: Dict[str, List[ChangedRegion]] = {}
         current_file: Optional[str] = None
         current_regions: List[ChangedRegion] = []
@@ -181,7 +161,6 @@ class GitDiffExtractor:
         return result
 
     def _parse_hunk_header(self, line: str) -> Optional[ChangedRegion]:
-        """解析 @@ hunk 头，提取新文件的变更起始行和行数"""
         try:
             parts = line.split(' ')
             for part in parts:

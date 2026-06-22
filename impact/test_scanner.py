@@ -1,26 +1,21 @@
-"""
-测试用例扫描与依赖识别模块
-扫描测试目录，分析测试用例依赖，匹配受影响的代码变更
-"""
 import os
 import re
 from dataclasses import dataclass, field
 from typing import List, Dict, Set, Optional, Tuple
 
-from .code_analyzer import CodeAnalyzer, CodeSymbol, FileAnalysisResult, ImportInfo
+from .symbol_parser import SymbolParser, CodeSymbol, FileAnalysisResult, ImportInfo
 from .dependency_graph import DependencyGraph, ImpactResult
-from .git_diff import ChangedFile
+from .git_adapter import ChangedFile
 from .symbol_diff import DeletedSymbol, RenamedSymbol
 
 
 @dataclass
 class TestCase:
-    """测试用例"""
     name: str
     file_path: str
     line_number: int
-    test_type: str  # 'unit', 'integration', 'e2e', 'api'
-    test_framework: str  # 'pytest', 'unittest', 'jest', 'vitest', 'mocha', 'cypress'
+    test_type: str
+    test_framework: str
     decorators: List[str] = field(default_factory=list)
     class_name: Optional[str] = None
 
@@ -33,12 +28,11 @@ class TestCase:
 
 @dataclass
 class TestFile:
-    """测试文件"""
     file_path: str
     test_cases: List[TestCase] = field(default_factory=list)
     imports: List[ImportInfo] = field(default_factory=list)
     referenced_symbols: Set[str] = field(default_factory=set)
-    direct_coverage: Set[str] = field(default_factory=set)  # 直接 import 的被测文件
+    direct_coverage: Set[str] = field(default_factory=set)
 
     @property
     def framework(self) -> str:
@@ -49,10 +43,9 @@ class TestFile:
 
 @dataclass
 class TestRecommendation:
-    """测试推荐结果"""
     test_file: str
-    test_cases: List[str]  # 推荐运行的测试用例名
-    priority: str  # 'high', 'medium', 'low'
+    test_cases: List[str]
+    priority: str
     reason: str
     matched_symbols: List[str] = field(default_factory=list)
     dependency_chain: List[str] = field(default_factory=list)
@@ -60,24 +53,21 @@ class TestRecommendation:
 
 @dataclass
 class TestScanResult:
-    """扫描结果"""
     test_files: List[TestFile] = field(default_factory=list)
     recommendations: List[TestRecommendation] = field(default_factory=list)
 
 
 class TestScanner:
-    """测试用例扫描器"""
 
     DEFAULT_TEST_DIRS = ['tests', 'test', '__tests__', 'spec', 'e2e', 'cypress']
 
-    def __init__(self, project_root: str = '.', analyzer: Optional[CodeAnalyzer] = None,
+    def __init__(self, project_root: str = '.', parser: Optional[SymbolParser] = None,
                  dep_graph: Optional[DependencyGraph] = None):
         self.project_root = os.path.abspath(project_root)
-        self.analyzer = analyzer or CodeAnalyzer(self.project_root)
-        self.dep_graph = dep_graph or DependencyGraph(self.project_root, self.analyzer)
+        self.parser = parser or SymbolParser(self.project_root)
+        self.dep_graph = dep_graph or DependencyGraph(self.project_root, self.parser)
 
     def scan(self, test_dirs: Optional[List[str]] = None) -> List[TestFile]:
-        """扫描测试目录"""
         test_dirs = test_dirs or self.DEFAULT_TEST_DIRS
         test_files: List[TestFile] = []
 
@@ -106,7 +96,6 @@ class TestScanner:
         return test_files
 
     def _scan_root_level_tests(self) -> List[TestFile]:
-        """扫描项目根目录下的测试文件"""
         test_files = []
         for entry in os.listdir(self.project_root):
             full_path = os.path.join(self.project_root, entry)
@@ -129,9 +118,8 @@ class TestScanner:
         return any(p in name for p in test_patterns)
 
     def _analyze_test_file(self, file_path: str) -> Optional[TestFile]:
-        """分析单个测试文件"""
         abs_path = os.path.abspath(file_path)
-        analysis = self.analyzer.analyze_file(abs_path)
+        analysis = self.parser.parse_file(abs_path)
         if analysis is None:
             return None
 
@@ -153,7 +141,6 @@ class TestScanner:
         return test_file
 
     def _extract_python_tests(self, analysis: FileAnalysisResult, file_path: str) -> List[TestCase]:
-        """提取 Python 测试用例"""
         test_cases: List[TestCase] = []
 
         framework = self._detect_python_framework(analysis)
@@ -194,7 +181,6 @@ class TestScanner:
         return 'pytest'
 
     def _extract_js_tests(self, file_path: str) -> List[TestCase]:
-        """提取 JS/TS 测试用例（基于正则）"""
         test_cases: List[TestCase] = []
         framework = self._detect_js_framework(file_path)
 
@@ -251,7 +237,6 @@ class TestScanner:
         return 'jest'
 
     def _infer_test_type(self, file_path: str, test_name: str) -> str:
-        """推断测试类型"""
         path_lower = file_path.lower()
         name_lower = test_name.lower()
 
@@ -264,10 +249,9 @@ class TestScanner:
         return 'unit'
 
     def _resolve_direct_coverage(self, test_file: TestFile) -> Set[str]:
-        """解析测试文件直接覆盖的被测文件"""
         coverage: Set[str] = set()
         for imp in test_file.imports:
-            resolved = self.analyzer.module_to_file(imp.source_module, test_file.file_path)
+            resolved = self.parser.resolve_module_path(imp.source_module, test_file.file_path)
             if resolved:
                 coverage.add(os.path.abspath(resolved))
         return coverage
@@ -281,7 +265,6 @@ class TestScanner:
         deleted_symbols: Optional[List[DeletedSymbol]] = None,
         renamed_symbols: Optional[List[RenamedSymbol]] = None,
     ) -> TestScanResult:
-        """生成测试推荐"""
         if test_files is None:
             test_files = self.scan()
 
@@ -344,7 +327,6 @@ class TestScanner:
         renamed_old_names: Optional[Set[str]] = None,
         renamed_name_map: Optional[Dict[str, str]] = None,
     ) -> Optional[TestRecommendation]:
-        """匹配单个测试文件与变更"""
         abs_test_path = os.path.abspath(test_file.file_path)
 
         matched_symbols: List[str] = []
