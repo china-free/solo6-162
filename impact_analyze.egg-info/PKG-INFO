@@ -1,0 +1,24 @@
+Metadata-Version: 2.4
+Name: impact-analyze
+Version: 1.0.0
+Summary: 变更影响面评估与测试用例推荐 CLI 工具
+Author: Impact Analysis Team
+Classifier: Programming Language :: Python :: 3
+Classifier: Programming Language :: Python :: 3.8
+Classifier: Programming Language :: Python :: 3.9
+Classifier: Programming Language :: Python :: 3.10
+Classifier: Programming Language :: Python :: 3.11
+Classifier: Programming Language :: Python :: 3.12
+Classifier: Intended Audience :: Developers
+Classifier: Topic :: Software Development :: Quality Assurance
+Classifier: Topic :: Software Development :: Testing
+Requires-Python: >=3.8
+Requires-Dist: gitpython>=3.1.40
+Requires-Dist: colorama>=0.4.6
+Requires-Dist: pyyaml>=6.0.1
+Requires-Dist: tabulate>=0.9.0
+Dynamic: author
+Dynamic: classifier
+Dynamic: requires-dist
+Dynamic: requires-python
+Dynamic: summary

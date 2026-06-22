@@ -1,0 +1,2 @@
+[console_scripts]
+impact-analyze = impact.cli:main
