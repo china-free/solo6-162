@@ -10,6 +10,7 @@ from typing import List, Dict, Set, Optional, Tuple
 from .code_analyzer import CodeAnalyzer, CodeSymbol, FileAnalysisResult, ImportInfo
 from .dependency_graph import DependencyGraph, ImpactResult
 from .git_diff import ChangedFile
+from .symbol_diff import DeletedSymbol, RenamedSymbol
 
 
 @dataclass
@@ -277,12 +278,17 @@ class TestScanner:
         changed_symbols: List[CodeSymbol],
         impact_result: ImpactResult,
         test_files: Optional[List[TestFile]] = None,
+        deleted_symbols: Optional[List[DeletedSymbol]] = None,
+        renamed_symbols: Optional[List[RenamedSymbol]] = None,
     ) -> TestScanResult:
         """生成测试推荐"""
         if test_files is None:
             test_files = self.scan()
 
         self.dep_graph.build()
+
+        deleted_symbols = deleted_symbols or []
+        renamed_symbols = renamed_symbols or []
 
         changed_file_paths: Set[str] = set()
         for cf in changed_files:
@@ -291,6 +297,19 @@ class TestScanner:
             if os.path.exists(abs_path):
                 changed_file_paths.add(abs_path)
         changed_symbol_names = {s.full_name for s in changed_symbols} | {s.name for s in changed_symbols}
+
+        deleted_old_names: Set[str] = set()
+        for ds in deleted_symbols:
+            deleted_old_names.add(ds.symbol.full_name)
+            deleted_old_names.add(ds.symbol.name)
+
+        renamed_old_names: Set[str] = set()
+        renamed_name_map: Dict[str, str] = {}
+        for rs in renamed_symbols:
+            renamed_old_names.add(rs.old_symbol.full_name)
+            renamed_old_names.add(rs.old_symbol.name)
+            renamed_name_map[rs.old_symbol.name] = rs.new_symbol.name
+            renamed_name_map[rs.old_symbol.full_name] = rs.new_symbol.full_name
 
         result = TestScanResult(test_files=test_files)
 
@@ -301,6 +320,9 @@ class TestScanner:
                 changed_symbols,
                 changed_symbol_names,
                 impact_result,
+                deleted_old_names=deleted_old_names,
+                renamed_old_names=renamed_old_names,
+                renamed_name_map=renamed_name_map,
             )
             if recommendation:
                 result.recommendations.append(recommendation)
@@ -318,6 +340,9 @@ class TestScanner:
         changed_symbols: List[CodeSymbol],
         changed_symbol_names: Set[str],
         impact_result: ImpactResult,
+        deleted_old_names: Optional[Set[str]] = None,
+        renamed_old_names: Optional[Set[str]] = None,
+        renamed_name_map: Optional[Dict[str, str]] = None,
     ) -> Optional[TestRecommendation]:
         """匹配单个测试文件与变更"""
         abs_test_path = os.path.abspath(test_file.file_path)
@@ -345,6 +370,33 @@ class TestScanner:
                 if priority == 'low':
                     priority = 'medium'
 
+        deleted_old_names = deleted_old_names or set()
+        renamed_old_names = renamed_old_names or set()
+        renamed_name_map = renamed_name_map or {}
+
+        matched_deleted: List[str] = []
+        for old_name in deleted_old_names:
+            if old_name in test_file.referenced_symbols:
+                matched_deleted.append(old_name)
+                priority = 'high'
+
+        if matched_deleted:
+            reason_parts.append(
+                f"引用了已删除的符号: {', '.join(matched_deleted[:5])}"
+            )
+
+        matched_renamed: List[str] = []
+        for old_name in renamed_old_names:
+            if old_name in test_file.referenced_symbols:
+                new_name = renamed_name_map.get(old_name, old_name)
+                matched_renamed.append(f"{old_name}->{new_name}")
+                priority = 'high'
+
+        if matched_renamed:
+            reason_parts.append(
+                f"引用了已重命名的符号: {', '.join(matched_renamed[:5])}"
+            )
+
         if matched_symbols:
             reason_parts.append(f"引用了被改动的符号: {', '.join(matched_symbols[:5])}")
 
@@ -358,6 +410,6 @@ class TestScanner:
             test_cases=test_case_names,
             priority=priority,
             reason='; '.join(reason_parts) if reason_parts else '间接依赖变更代码',
-            matched_symbols=matched_symbols,
+            matched_symbols=matched_symbols + matched_deleted + matched_renamed,
             dependency_chain=impact_result.dependency_chains.get(abs_test_path, []),
         )

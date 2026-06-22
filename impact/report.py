@@ -43,6 +43,7 @@ from .git_diff import ChangedFile
 from .code_analyzer import CodeSymbol
 from .dependency_graph import ImpactResult
 from .test_scanner import TestScanResult, TestRecommendation, TestCase
+from .symbol_diff import DeletedSymbol, RenamedSymbol
 
 
 class ReportGenerator:
@@ -72,25 +73,33 @@ class ReportGenerator:
         impact_result: ImpactResult,
         test_result: TestScanResult,
         output_format: str = 'terminal',
+        deleted_symbols: Optional[List[DeletedSymbol]] = None,
+        renamed_symbols: Optional[List[RenamedSymbol]] = None,
     ):
         """打印完整报告"""
+        deleted_symbols = deleted_symbols or []
+        renamed_symbols = renamed_symbols or []
+
         if output_format == 'json':
             self._print_json_report(
                 base_branch, head_branch, changed_files,
-                changed_symbols, impact_result, test_result
+                changed_symbols, impact_result, test_result,
+                deleted_symbols, renamed_symbols,
             )
             return
 
         if output_format == 'markdown':
             self._print_markdown_report(
                 base_branch, head_branch, changed_files,
-                changed_symbols, impact_result, test_result
+                changed_symbols, impact_result, test_result,
+                deleted_symbols, renamed_symbols,
             )
             return
 
         self._print_terminal_report(
             base_branch, head_branch, changed_files,
-            changed_symbols, impact_result, test_result
+            changed_symbols, impact_result, test_result,
+            deleted_symbols, renamed_symbols,
         )
 
     def _print_terminal_report(
@@ -101,8 +110,13 @@ class ReportGenerator:
         changed_symbols: List[CodeSymbol],
         impact_result: ImpactResult,
         test_result: TestScanResult,
+        deleted_symbols: Optional[List[DeletedSymbol]] = None,
+        renamed_symbols: Optional[List[RenamedSymbol]] = None,
     ):
         """打印终端友好的彩色报告"""
+        deleted_symbols = deleted_symbols or []
+        renamed_symbols = renamed_symbols or []
+
         sep = '=' * 80
         thin_sep = '-' * 80
 
@@ -117,13 +131,15 @@ class ReportGenerator:
 
         self._section_changed_files(changed_files, thin_sep)
         self._section_changed_symbols(changed_symbols, thin_sep)
+        self._section_deleted_symbols(deleted_symbols, thin_sep)
+        self._section_renamed_symbols(renamed_symbols, thin_sep)
         self._section_impacted_interfaces(impact_result, thin_sep)
         self._section_impact_summary(impact_result, thin_sep)
         self._section_test_recommendations(test_result, thin_sep)
         self._section_run_commands(test_result, thin_sep)
 
         print(self._color(sep, Fore.CYAN, Style.BRIGHT))
-        self._print_summary_stats(changed_files, changed_symbols, impact_result, test_result)
+        self._print_summary_stats(changed_files, changed_symbols, impact_result, test_result, deleted_symbols, renamed_symbols)
         print(self._color(sep, Fore.CYAN, Style.BRIGHT))
         print()
 
@@ -210,6 +226,70 @@ class ReportGenerator:
             ])
 
         print(tabulate(rows, headers=headers, tablefmt='simple'))
+        print()
+
+    def _section_deleted_symbols(self, deleted_symbols: List[DeletedSymbol], thin_sep: str):
+        if not deleted_symbols:
+            return
+
+        print(self._color("🗑️ 已删除的函数/类（下游可能受影响！）", Fore.RED, Style.BRIGHT))
+        print(thin_sep)
+
+        headers = ['类型', '符号名', '所属类', '原文件', '行号', '原因']
+        rows = []
+
+        for ds in deleted_symbols:
+            sym = ds.symbol
+            kind_map = {
+                'function': '函数', 'async_function': '异步函数',
+                'class': '类', 'method': '方法',
+            }
+            kind_label = kind_map.get(sym.kind, sym.kind)
+            rows.append([
+                self._color(kind_label, Fore.RED),
+                self._color(sym.name, Fore.RED, Style.BRIGHT),
+                sym.parent_class or '-',
+                self._relpath(sym.file_path),
+                f"L{sym.start_line}-L{sym.end_line}",
+                ds.reason,
+            ])
+
+        print(tabulate(rows, headers=headers, tablefmt='simple'))
+        print()
+        print(self._color("  ⚠️ 以上符号已被删除，依赖它们的下游代码可能需要更新！", Fore.RED, Style.BRIGHT))
+        print()
+
+    def _section_renamed_symbols(self, renamed_symbols: List[RenamedSymbol], thin_sep: str):
+        if not renamed_symbols:
+            return
+
+        print(self._color("✏️ 已重命名的函数/类（下游引用可能需要更新）", Fore.YELLOW, Style.BRIGHT))
+        print(thin_sep)
+
+        headers = ['类型', '旧名称', '新名称', '所属类', '文件', '置信度']
+        rows = []
+
+        for rs in renamed_symbols:
+            old_sym = rs.old_symbol
+            new_sym = rs.new_symbol
+            kind_map = {
+                'function': '函数', 'async_function': '异步函数',
+                'class': '类', 'method': '方法',
+            }
+            kind_label = kind_map.get(old_sym.kind, old_sym.kind)
+            confidence = f"{rs.confidence:.0%}" if rs.confidence > 0 else '-'
+            rows.append([
+                self._color(kind_label, Fore.YELLOW),
+                self._color(old_sym.name, Fore.RED, Style.BRIGHT),
+                self._color(new_sym.name, Fore.GREEN, Style.BRIGHT),
+                old_sym.parent_class or '-',
+                self._relpath(rs.file_path),
+                confidence,
+            ])
+
+        print(tabulate(rows, headers=headers, tablefmt='simple'))
+        print()
+        print(self._color("  ⚠️ 以上符号已被重命名，使用旧名称的下游代码可能需要更新！", Fore.YELLOW, Style.BRIGHT))
         print()
 
     def _section_impacted_interfaces(self, impact_result: ImpactResult, thin_sep: str):
@@ -346,7 +426,12 @@ class ReportGenerator:
         changed_symbols: List[CodeSymbol],
         impact_result: ImpactResult,
         test_result: TestScanResult,
+        deleted_symbols: Optional[List[DeletedSymbol]] = None,
+        renamed_symbols: Optional[List[RenamedSymbol]] = None,
     ):
+        deleted_symbols = deleted_symbols or []
+        renamed_symbols = renamed_symbols or []
+
         source_count = sum(1 for cf in changed_files if cf.is_source_file)
         test_count = sum(1 for cf in changed_files if cf.is_test_file)
         high_recs = sum(1 for r in test_result.recommendations if r.priority == 'high')
@@ -355,6 +440,8 @@ class ReportGenerator:
         stats = [
             ("变更文件", f"{len(changed_files)} 个 (源码 {source_count}, 测试 {test_count})"),
             ("变更符号", f"{len(changed_symbols)} 个函数/类"),
+            ("已删除符号", f"{len(deleted_symbols)} 个" + (self._color(" ⚠️", Fore.RED) if deleted_symbols else "")),
+            ("已重命名符号", f"{len(renamed_symbols)} 个" + (self._color(" ⚠️", Fore.YELLOW) if renamed_symbols else "")),
             ("影响范围", f"{len(impact_result.impacted_files)} 个文件"),
             ("受影响接口", f"{len(impact_result.impacted_interfaces)} 个"),
             ("推荐测试", f"{len(test_result.recommendations)} 个文件 / {total_cases} 个用例"),
@@ -375,8 +462,13 @@ class ReportGenerator:
         changed_symbols: List[CodeSymbol],
         impact_result: ImpactResult,
         test_result: TestScanResult,
+        deleted_symbols: Optional[List[DeletedSymbol]] = None,
+        renamed_symbols: Optional[List[RenamedSymbol]] = None,
     ):
         import json
+
+        deleted_symbols = deleted_symbols or []
+        renamed_symbols = renamed_symbols or []
 
         report = {
             'base_branch': base_branch,
@@ -403,6 +495,29 @@ class ReportGenerator:
                 }
                 for s in changed_symbols
             ],
+            'deleted_symbols': [
+                {
+                    'name': ds.symbol.name,
+                    'full_name': ds.symbol.full_name,
+                    'kind': ds.symbol.kind,
+                    'parent_class': ds.symbol.parent_class,
+                    'file': self._relpath(ds.symbol.file_path),
+                    'reason': ds.reason,
+                }
+                for ds in deleted_symbols
+            ],
+            'renamed_symbols': [
+                {
+                    'old_name': rs.old_symbol.name,
+                    'new_name': rs.new_symbol.name,
+                    'old_full_name': rs.old_symbol.full_name,
+                    'new_full_name': rs.new_symbol.full_name,
+                    'kind': rs.old_symbol.kind,
+                    'file': self._relpath(rs.file_path),
+                    'confidence': rs.confidence,
+                }
+                for rs in renamed_symbols
+            ],
             'impacted_files': [self._relpath(p) for p in impact_result.impacted_files],
             'impacted_interfaces': impact_result.impacted_interfaces,
             'test_recommendations': [
@@ -427,7 +542,12 @@ class ReportGenerator:
         changed_symbols: List[CodeSymbol],
         impact_result: ImpactResult,
         test_result: TestScanResult,
+        deleted_symbols: Optional[List[DeletedSymbol]] = None,
+        renamed_symbols: Optional[List[RenamedSymbol]] = None,
     ):
+        deleted_symbols = deleted_symbols or []
+        renamed_symbols = renamed_symbols or []
+
         lines = []
         lines.append(f"# 变更影响面评估报告")
         lines.append("")
@@ -450,6 +570,30 @@ class ReportGenerator:
             lines.append("|------|--------|--------|------|------|")
             for sym in changed_symbols:
                 lines.append(f"| {sym.kind} | `{sym.name}` | {sym.parent_class or '-'} | `{self._relpath(sym.file_path)}` | L{sym.start_line}-L{sym.end_line} |")
+            lines.append("")
+
+        if deleted_symbols:
+            lines.append("## 🗑️ 已删除的符号 ⚠️")
+            lines.append("")
+            lines.append("| 类型 | 符号名 | 所属类 | 文件 | 行号 | 原因 |")
+            lines.append("|------|--------|--------|------|------|------|")
+            for ds in deleted_symbols:
+                sym = ds.symbol
+                lines.append(f"| {sym.kind} | `{sym.name}` | {sym.parent_class or '-'} | `{self._relpath(sym.file_path)}` | L{sym.start_line}-L{sym.end_line} | {ds.reason} |")
+            lines.append("")
+            lines.append("> ⚠️ 以上符号已被删除，依赖它们的下游代码可能需要更新！")
+            lines.append("")
+
+        if renamed_symbols:
+            lines.append("## ✏️ 已重命名的符号 ⚠️")
+            lines.append("")
+            lines.append("| 类型 | 旧名称 | 新名称 | 文件 | 置信度 |")
+            lines.append("|------|--------|--------|------|--------|")
+            for rs in renamed_symbols:
+                confidence = f"{rs.confidence:.0%}" if rs.confidence > 0 else '-'
+                lines.append(f"| {rs.old_symbol.kind} | `{rs.old_symbol.name}` | `{rs.new_symbol.name}` | `{self._relpath(rs.file_path)}` | {confidence} |")
+            lines.append("")
+            lines.append("> ⚠️ 以上符号已被重命名，使用旧名称的下游代码可能需要更新！")
             lines.append("")
 
         if impact_result.impacted_interfaces:

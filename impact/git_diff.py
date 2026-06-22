@@ -91,11 +91,15 @@ class GitDiffExtractor:
         unified_diff = self._run_git('diff', '--unified=0', f'{base_branch}..{head_branch}')
         file_regions = self._parse_unified_diff(unified_diff)
 
-        for fp, ctype in file_paths.items():
-            old_path = None
+        for fp, (ctype, old_git_path) in file_paths.items():
             change_type = 'modified'
+            resolved_old_path: Optional[str] = None
             if ctype.startswith('R'):
                 change_type = 'renamed'
+                if old_git_path:
+                    old_normalized = old_git_path.replace('/', os.sep)
+                    old_abs = os.path.normpath(os.path.join(self.repo_path, old_normalized))
+                    resolved_old_path = os.path.relpath(old_abs, self.repo_path)
             elif ctype == 'A':
                 change_type = 'added'
             elif ctype == 'D':
@@ -113,23 +117,34 @@ class GitDiffExtractor:
                 file_path=rel_path,
                 change_type=change_type,
                 abs_path=abs_path,
-                old_path=old_path,
+                old_path=resolved_old_path,
                 regions=regions,
             )
 
         return list(changed_files.values())
 
-    def _parse_name_status(self, output: str) -> Dict[str, str]:
-        """解析 git diff --name-status 输出"""
-        result: Dict[str, str] = {}
+    def get_file_content_at(self, ref: str, file_path: str) -> Optional[str]:
+        """获取指定 commit/ref 时某个文件的内容"""
+        git_path = file_path.replace(os.sep, '/')
+        output = self._run_git('show', f'{ref}:{git_path}')
+        if not output or output.startswith('fatal:'):
+            return None
+        return output
+
+    def _parse_name_status(self, output: str) -> Dict[str, Tuple[str, Optional[str]]]:
+        """解析 git diff --name-status 输出，返回 {新路径: (状态, 旧路径)}"""
+        result: Dict[str, Tuple[str, Optional[str]]] = {}
         for line in output.strip().split('\n'):
             if not line.strip():
                 continue
             parts = line.split('\t')
             if len(parts) >= 2:
                 status = parts[0]
-                path = parts[-1]
-                result[path] = status
+                new_path = parts[-1]
+                old_path = None
+                if len(parts) >= 3:
+                    old_path = parts[-2]
+                result[new_path] = (status, old_path)
         return result
 
     def _parse_unified_diff(self, diff_text: str) -> Dict[str, List[ChangedRegion]]:

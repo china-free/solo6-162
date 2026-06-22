@@ -89,15 +89,22 @@ class CodeAnalyzer:
         except Exception:
             return None
 
-        if ext == '.py':
-            result = self._analyze_python(source, abs_path)
-        elif ext in {'.js', '.ts', '.jsx', '.tsx'}:
-            result = self._analyze_js_ts(source, abs_path)
-        else:
-            result = FileAnalysisResult(file_path=abs_path)
-
+        result = self.analyze_source(source, abs_path)
         self._file_cache[abs_path] = result
         return result
+
+    def analyze_source(self, source: str, file_path: str) -> FileAnalysisResult:
+        """从源码字符串分析符号（不需要文件存在于磁盘）"""
+        abs_path = os.path.abspath(file_path) if os.path.isabs(file_path) else file_path
+
+        ext = os.path.splitext(abs_path)[1].lower()
+
+        if ext == '.py':
+            return self._analyze_python(source, abs_path)
+        elif ext in {'.js', '.ts', '.jsx', '.tsx'}:
+            return self._analyze_js_ts(source, abs_path)
+        else:
+            return FileAnalysisResult(file_path=abs_path)
 
     def _analyze_python(self, source: str, file_path: str) -> FileAnalysisResult:
         """分析 Python 源代码"""

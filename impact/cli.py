@@ -11,6 +11,7 @@ from .git_diff import GitDiffExtractor, ChangedFile
 from .code_analyzer import CodeAnalyzer, CodeSymbol
 from .dependency_graph import DependencyGraph, ImpactResult
 from .test_scanner import TestScanner, TestScanResult
+from .symbol_diff import SymbolDiffer, SymbolDiffResult, DeletedSymbol, RenamedSymbol
 from .report import ReportGenerator
 
 
@@ -144,27 +145,73 @@ def run_analysis(args) -> int:
 
     analyzer = CodeAnalyzer(repo_path)
 
+    symbol_differ = SymbolDiffer(analyzer, extractor)
+
     changed_symbols: List[CodeSymbol] = []
+    deleted_symbols: List[DeletedSymbol] = []
+    renamed_symbols: List[RenamedSymbol] = []
+    all_symbol_diffs: List[SymbolDiffResult] = []
+
     for cf in changed_files:
-        if not cf.is_source_file or cf.is_test_file:
+        if not cf.is_source_file:
             continue
+        if cf.is_test_file:
+            continue
+        if cf.change_type == 'deleted':
+            old_analysis = symbol_differ._get_old_analysis(cf, base_branch)
+            if old_analysis:
+                for sym in old_analysis.symbols:
+                    deleted_symbols.append(DeletedSymbol(
+                        symbol=sym,
+                        file_path=cf.file_path,
+                        reason='file_deleted',
+                    ))
+            continue
+
+        if cf.change_type == 'renamed':
+            old_analysis = symbol_differ._get_old_analysis(cf, base_branch)
+            if old_analysis:
+                for sym in old_analysis.symbols:
+                    renamed_symbols.append(RenamedSymbol(
+                        old_symbol=sym,
+                        new_symbol=sym,
+                        file_path=cf.file_path,
+                        reason='file_renamed',
+                    ))
+            continue
+
+        if not cf.regions:
+            continue
+
         abs_path = cf.abs_path or os.path.join(repo_path, cf.file_path)
         abs_path = os.path.abspath(abs_path)
-        if not os.path.exists(abs_path):
-            continue
-        analysis = analyzer.analyze_file(abs_path)
-        if analysis:
-            changed_symbols.extend(analysis.get_changed_symbols(cf))
+
+        if os.path.exists(abs_path):
+            analysis = analyzer.analyze_file(abs_path)
+            if analysis:
+                changed_symbols.extend(analysis.get_changed_symbols(cf))
+
+        diff_result = symbol_differ.diff_changed_file(cf, base_branch, head_branch)
+        all_symbol_diffs.append(diff_result)
+
+        deleted_symbols.extend(diff_result.deleted_symbols)
+        renamed_symbols.extend(diff_result.renamed_symbols)
 
     if args.verbose:
         print(f"[DEBUG] 检测到 {len(changed_symbols)} 个变更符号")
+        print(f"[DEBUG] 检测到 {len(deleted_symbols)} 个已删除符号")
+        print(f"[DEBUG] 检测到 {len(renamed_symbols)} 个已重命名符号")
 
     dep_graph = DependencyGraph(repo_path, analyzer)
 
     scan_dirs = args.source_dirs or [repo_path]
     dep_graph.build([os.path.abspath(d) for d in scan_dirs])
 
-    impact_result = dep_graph.analyze_impact(changed_files, changed_symbols)
+    impact_result = dep_graph.analyze_impact(
+        changed_files, changed_symbols,
+        deleted_symbols=deleted_symbols,
+        renamed_symbols=renamed_symbols,
+    )
 
     if args.verbose:
         print(f"[DEBUG] 影响 {len(impact_result.impacted_files)} 个文件")
@@ -181,7 +228,9 @@ def run_analysis(args) -> int:
         print(f"[DEBUG] 扫描到 {len(test_files)} 个测试文件")
 
     test_result = scanner.generate_recommendations(
-        changed_files, changed_symbols, impact_result, test_files
+        changed_files, changed_symbols, impact_result, test_files,
+        deleted_symbols=deleted_symbols,
+        renamed_symbols=renamed_symbols,
     )
 
     priority_order = {'high': 0, 'medium': 1, 'low': 2}
@@ -205,6 +254,8 @@ def run_analysis(args) -> int:
                 changed_files, changed_symbols,
                 impact_result, test_result,
                 output_format=args.output_format,
+                deleted_symbols=deleted_symbols,
+                renamed_symbols=renamed_symbols,
             )
         finally:
             sys.stdout = original_stdout
@@ -216,6 +267,8 @@ def run_analysis(args) -> int:
             changed_files, changed_symbols,
             impact_result, test_result,
             output_format=args.output_format,
+            deleted_symbols=deleted_symbols,
+            renamed_symbols=renamed_symbols,
         )
 
     if not changed_files and not changed_symbols:

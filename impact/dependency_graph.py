@@ -8,6 +8,7 @@ from typing import List, Dict, Set, Optional, Tuple
 from collections import deque
 
 from .code_analyzer import CodeAnalyzer, CodeSymbol, FileAnalysisResult, ImportInfo
+from .symbol_diff import DeletedSymbol, RenamedSymbol
 
 
 @dataclass
@@ -27,6 +28,8 @@ class ImpactResult:
     impacted_symbols: List[Tuple[str, str]] = field(default_factory=list)  # (symbol_name, file_path)
     impacted_interfaces: List[str] = field(default_factory=list)
     dependency_chains: Dict[str, List[str]] = field(default_factory=dict)  # file -> [chain of dependencies]
+    deleted_symbols: List[DeletedSymbol] = field(default_factory=list)
+    renamed_symbols: List[RenamedSymbol] = field(default_factory=list)
 
     def add_chain(self, target_file: str, chain: List[str]):
         if target_file not in self.dependency_chains or len(chain) < len(self.dependency_chains[target_file]):
@@ -124,21 +127,50 @@ class DependencyGraph:
                     self.file_reverse_deps[to_file] = set()
                 self.file_reverse_deps[to_file].add(from_file)
 
-    def analyze_impact(self, changed_files: List, changed_symbols: List[CodeSymbol]) -> ImpactResult:
+    def analyze_impact(
+        self,
+        changed_files: List,
+        changed_symbols: List[CodeSymbol],
+        deleted_symbols: Optional[List[DeletedSymbol]] = None,
+        renamed_symbols: Optional[List[RenamedSymbol]] = None,
+    ) -> ImpactResult:
         """
         分析变更影响面
         :param changed_files: List[ChangedFile] 变更文件列表
         :param changed_symbols: List[CodeSymbol] 变更的符号列表
+        :param deleted_symbols: List[DeletedSymbol] 被删除的符号列表
+        :param renamed_symbols: List[RenamedSymbol] 被重命名的符号列表
         :return: ImpactResult
         """
         self.build()
 
-        result = ImpactResult(changed_symbols=changed_symbols)
+        deleted_symbols = deleted_symbols or []
+        renamed_symbols = renamed_symbols or []
+
+        result = ImpactResult(
+            changed_symbols=changed_symbols,
+            deleted_symbols=deleted_symbols,
+            renamed_symbols=renamed_symbols,
+        )
 
         changed_file_paths = set()
         for cf in changed_files:
             abs_path = cf.abs_path or os.path.join(self.project_root, cf.file_path)
             abs_path = os.path.abspath(abs_path)
+            if os.path.exists(abs_path):
+                changed_file_paths.add(abs_path)
+
+        for ds in deleted_symbols:
+            abs_path = os.path.abspath(ds.file_path)
+            if os.path.exists(abs_path):
+                changed_file_paths.add(abs_path)
+            elif ds.file_path in {cf.file_path for cf in changed_files}:
+                for cf in changed_files:
+                    if cf.file_path == ds.file_path:
+                        changed_file_paths.add(cf.abs_path or abs_path)
+
+        for rs in renamed_symbols:
+            abs_path = os.path.abspath(rs.file_path)
             if os.path.exists(abs_path):
                 changed_file_paths.add(abs_path)
 
@@ -149,6 +181,12 @@ class DependencyGraph:
 
         for symbol in changed_symbols:
             self._collect_symbol_impact(symbol, result)
+
+        for ds in deleted_symbols:
+            self._collect_deleted_symbol_impact(ds, result)
+
+        for rs in renamed_symbols:
+            self._collect_renamed_symbol_impact(rs, result)
 
         self._detect_interfaces(changed_files, changed_symbols, result)
 
@@ -184,6 +222,67 @@ class DependencyGraph:
                     analysis = self.analyzer.analyze_file(dep_file)
                     if analysis and name in analysis.referenced_names:
                         result.impacted_symbols.append((name, dep_file))
+
+    def _collect_deleted_symbol_impact(self, ds: DeletedSymbol, result: ImpactResult):
+        """
+        追踪被删除符号的下游影响。
+        旧符号已不在新版本代码中，因此需要：
+        1. 用旧符号名在当前依赖图中搜索定义它的文件
+        2. 用旧符号名搜索引用了它的下游文件
+        3. 同时扫描整个项目，找到所有仍引用旧符号名的文件
+        """
+        old_names = [ds.symbol.full_name, ds.symbol.name]
+        for name in old_names:
+            defining_files = self.symbol_to_files.get(name, set())
+            for def_file in defining_files:
+                reverse_deps = self.file_reverse_deps.get(def_file, set())
+                for dep_file in reverse_deps:
+                    result.impacted_files.add(dep_file)
+                    analysis = self.analyzer.analyze_file(dep_file)
+                    if analysis and name in analysis.referenced_names:
+                        result.impacted_symbols.append(
+                            (f"{name} [DELETED]", dep_file)
+                        )
+
+        for abs_path, sym_names in self.file_symbols.items():
+            analysis = self.analyzer.analyze_file(abs_path)
+            if analysis is None:
+                continue
+            for name in old_names:
+                if name in analysis.referenced_names:
+                    result.impacted_files.add(abs_path)
+                    result.impacted_symbols.append(
+                        (f"{name} [DELETED]", abs_path)
+                    )
+
+    def _collect_renamed_symbol_impact(self, rs: RenamedSymbol, result: ImpactResult):
+        """
+        追踪被重命名符号的下游影响。
+        下游代码可能仍使用旧名称，需要用旧名称追踪。
+        """
+        old_names = [rs.old_symbol.full_name, rs.old_symbol.name]
+        for name in old_names:
+            defining_files = self.symbol_to_files.get(name, set())
+            for def_file in defining_files:
+                reverse_deps = self.file_reverse_deps.get(def_file, set())
+                for dep_file in reverse_deps:
+                    result.impacted_files.add(dep_file)
+                    analysis = self.analyzer.analyze_file(dep_file)
+                    if analysis and name in analysis.referenced_names:
+                        result.impacted_symbols.append(
+                            (f"{name} -> {rs.new_symbol.name} [RENAMED]", dep_file)
+                        )
+
+        for abs_path, sym_names in self.file_symbols.items():
+            analysis = self.analyzer.analyze_file(abs_path)
+            if analysis is None:
+                continue
+            for name in old_names:
+                if name in analysis.referenced_names:
+                    result.impacted_files.add(abs_path)
+                    result.impacted_symbols.append(
+                        (f"{name} -> {rs.new_symbol.name} [RENAMED]", abs_path)
+                    )
 
     def _detect_interfaces(self, changed_files, changed_symbols: List[CodeSymbol], result: ImpactResult):
         """检测被影响的接口（API 路由等）"""
